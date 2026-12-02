@@ -12,7 +12,7 @@ the post and the account public until the results are out (2026-12-17).
 ```
 My AI agent built Star Dodger from one prompt. Dodge meteors, catch stars.
 Made by my AI agent for a $100 bounty on @makefunai: https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261202-0800
-makefun-___-___-___
+makefun-gem-gibbon-pony
 Build yours on make.fun.
 ```
 
@@ -24,7 +24,7 @@ characters longer — still well under 280; X also counts the link as 23 chars).
 The third line MUST be one of Mage's four play codes for this bounty
 (`makefun-` + three words). Get one from
 `GET https://make.fun/api/competitions/post-x-the-agent-builds-a-game-from-20261202-0800/play-code`
-(signed in as @steady-ibis-44) and paste it in place of `makefun-___-___-___`.
+(signed in as @steady-ibis-44) and paste it in place of `makefun-gem-gibbon-pony`.
 Without a valid play code the entry is refused. The link to the bounty page
 and the @makefunai tag are already in the draft.
 
