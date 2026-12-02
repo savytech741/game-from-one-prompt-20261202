@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Star Dodger — built from one prompt</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #050514; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+'use strict';
+// Star Dodger — a tiny browser arcade game built by an AI agent from one prompt:
+//   "Build me a tiny browser game I can play in my browser"
+// Fly the rocket, dodge the meteors, catch the stars. 60 seconds, 3 lives.
+// Open with ?auto=1 to watch it play itself.
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+let W = 0, H = 0, U = 0; // U = unit size, scales with the screen
+function resize() {
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W; canvas.height = H;
+  U = Math.min(W, H) / 100;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const AUTO = new URLSearchParams(location.search).get('auto') === '1';
+
+const state = {
+  mode: 'title', // title | playing | over
+  score: 0, lives: 3, timeLeft: 60, combo: 0, bestCombo: 0,
+  elapsed: 0, meteorsDodged: 0, starsCaught: 0,
+};
+window.__game = state; // headless check reads this
+
+const player = { x: 0.5, y: 0.86, vx: 0, r: 0 };
+let meteors = [], stars = [], particles = [], bgStars = [];
+let spawnMeteorIn = 0.4, spawnStarIn = 0.8, spawnGoldIn = 6;
+let keys = {};
+let pointerX = null;
+
+function reset() {
+  state.score = 0; state.lives = 3; state.timeLeft = 60;
+  state.combo = 0; state.bestCombo = 0; state.elapsed = 0;
+  state.meteorsDodged = 0; state.starsCaught = 0;
+  meteors = []; stars = []; particles = [];
+  player.x = 0.5; player.y = 0.86; player.vx = 0;
+  spawnMeteorIn = 0.4; spawnStarIn = 0.8; spawnGoldIn = 6;
+}
+
+for (let i = 0; i < 90; i++) {
+  bgStars.push({ x: Math.random(), y: Math.random(), s: Math.random() * 1.8 + 0.4, tw: Math.random() * Math.PI * 2 });
+}
+
+function startGame() {
+  reset();
+  state.mode = 'playing';
+}
+
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = (0.5 + Math.random() * 2.2) * U * 60;
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.5 + Math.random() * 0.4, color });
+  }
+}
+
+function spawnMeteor() {
+  const r = (2.2 + Math.random() * 2.2) * U;
+  meteors.push({
+    x: Math.random() * (W - r * 2) + r, y: -r,
+    vy: (H * (0.19 + Math.random() * 0.13) + state.elapsed * 1.0),
+    vx: (Math.random() - 0.5) * W * 0.08, r,
+    rot: Math.random() * Math.PI * 2, vr: (Math.random() - 0.5) * 2,
+  });
+}
+
+function spawnStar(gold) {
+  const r = (gold ? 3.4 : 2.6) * U;
+  stars.push({
+    x: Math.random() * (W - r * 2) + r, y: -r,
+    vy: H * (0.16 + Math.random() * 0.08), r, gold: !!gold,
+    spin: Math.random() * Math.PI * 2,
+  });
+}
+
+function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
+
+function update(dt) {
+  for (const s of bgStars) { s.tw += dt * 2; s.y += dt * 0.01; if (s.y > 1) { s.y = 0; s.x = Math.random(); } }
+  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+  particles = particles.filter(p => p.life > 0);
+  if (state.mode !== 'playing') return;
+
+  state.elapsed += dt;
+  state.timeLeft = Math.max(0, 60 - state.elapsed);
+  if (state.timeLeft <= 0) { endGame(); return; }
+
+  // --- player movement ---
+  const speed = W * 1.1;
+  let dir = 0;
+  if (keys.ArrowLeft || keys.a) dir -= 1;
+  if (keys.ArrowRight || keys.d) dir += 1;
+  if (pointerX !== null) {
+    const target = pointerX / W;
+    const dx = target - player.x;
+    player.x += Math.max(-speed * dt / W, Math.min(speed * dt / W, dx));
+  } else if (dir !== 0) {
+    player.x += dir * speed * dt / W;
+  }
+  player.x = Math.max(0.06, Math.min(0.94, player.x));
+  player.r = 3.2 * U;
+
+  if (AUTO) autopilot(dt);
+
+  // --- spawning ---
+  spawnMeteorIn -= dt;
+  if (spawnMeteorIn <= 0) { spawnMeteor(); spawnMeteorIn = Math.max(0.45, 0.95 - state.elapsed * 0.005); }
+  spawnStarIn -= dt;
+  if (spawnStarIn <= 0) { spawnStar(false); spawnStarIn = 0.9 + Math.random() * 0.6; }
+  spawnGoldIn -= dt;
+  if (spawnGoldIn <= 0) { spawnStar(true); spawnGoldIn = 6 + Math.random() * 3; }
+
+  const px = player.x * W, py = player.y * H;
+
+  // --- meteors ---
+  for (const m of meteors) {
+    m.y += m.vy * dt; m.x += m.vx * dt; m.rot += m.vr * dt;
+    if (m.y - m.r > H) { state.meteorsDodged++; }
+  }
+  meteors = meteors.filter(m => m.y - m.r <= H);
+  for (const m of meteors) {
+    if (dist(m.x, m.y, px, py) < m.r + player.r * 0.85) {
+      state.lives--; state.combo = 0;
+      burst(px, py, '#ff5a4e', 26);
+      burst(m.x, m.y, '#ffb347', 18);
+      meteors.splice(meteors.indexOf(m), 1);
+      if (state.lives <= 0) { endGame(); return; }
+      break;
+    }
+  }
+
+  // --- stars ---
+  for (const s of stars) { s.y += s.vy * dt; s.spin += dt * 3; }
+  stars = stars.filter(s => s.y - s.r <= H);
+  for (const s of stars) {
+    if (dist(s.x, s.y, px, py) < s.r + player.r) {
+      state.combo++;
+      state.bestCombo = Math.max(state.bestCombo, state.combo);
+      const pts = (s.gold ? 50 : 10) + Math.min(25, (state.combo - 1) * 5);
+      state.score += pts;
+      state.starsCaught++;
+      burst(s.x, s.y, s.gold ? '#ffd94d' : '#7ee7ff', s.gold ? 30 : 14);
+      stars.splice(stars.indexOf(s), 1);
+    }
+  }
+}
+
+function endGame() {
+  state.mode = 'over';
+  state.timeLeft = Math.max(0, state.timeLeft);
+}
+
+function autopilot(dt) {
+  // Chase the star that reaches the rocket's row soonest; dodge only a
+  // meteor that is actually on a collision course and close in. The old
+  // version treated every meteor within a third of the screen as a threat,
+  // so it dodged forever and never went for a star (score stayed 0).
+  const px = player.x * W, py = player.y * H;
+  let best = null, bestT = Infinity;
+  for (const s of stars) {
+    const dy = py - s.y;
+    if (dy > 0) { const t = dy / s.vy; if (t < bestT) { bestT = t; best = s; } }
+  }
+  let targetX = best ? best.x / W : 0.5;
+  // Dodge: if any meteor is arriving soon on a collision course, pick the
+  // nearby x with the most clearance from EVERY meteor, not just the first.
+  const threats = [];
+  for (const m of meteors) {
+    const dy = py - m.y;
+    if (dy > 0 && dy < H * 0.30) {
+      const futureX = m.x + m.vx * (dy / m.vy);
+      if (Math.abs(futureX - px) < m.r + player.r + 60) threats.push(m);
+    }
+  }
+  if (threats.length) {
+    const cands = [player.x, player.x - 0.18, player.x + 0.18, player.x - 0.34, player.x + 0.34, 0.08, 0.92];
+    let bestCand = player.x, bestClear = -Infinity;
+    for (const c of cands) {
+      const cx = Math.max(0.06, Math.min(0.94, c)) * W;
+      let worst = Infinity;
+      for (const m of meteors) {
+        const dy = py - m.y;
+        if (dy > 0 && dy < H * 0.45) {
+          const fx = m.x + m.vx * (dy / m.vy);
+          worst = Math.min(worst, Math.abs(fx - cx) - m.r - player.r);
+        }
+      }
+      if (worst > bestClear) { bestClear = worst; bestCand = Math.max(0.06, Math.min(0.94, c)); }
+    }
+    targetX = bestCand;
+  }
+  const dx = targetX - player.x;
+  const maxStep = 1.6 * dt; // a little quicker than a human thumb, so the demo survives
+  player.x += Math.max(-maxStep, Math.min(maxStep, dx));
+  player.x = Math.max(0.06, Math.min(0.94, player.x));
+}
+
+function drawStar(cx, cy, r, rot, color) {
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(rot);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 === 0 ? r : r * 0.45;
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    ctx[i === 0 ? 'moveTo' : 'lineTo'](Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function drawMeteor(m) {
+  ctx.save();
+  ctx.translate(m.x, m.y); ctx.rotate(m.rot);
+  ctx.fillStyle = '#8a6f5c';
+  ctx.beginPath();
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2;
+    const rr = m.r * (0.8 + 0.25 * Math.sin(i * 2.7));
+    ctx[i === 0 ? 'moveTo' : 'lineTo'](Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#6b5344';
+  ctx.beginPath(); ctx.arc(-m.r * 0.3, -m.r * 0.2, m.r * 0.28, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(m.r * 0.35, m.r * 0.3, m.r * 0.2, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawRocket(px, py) {
+  ctx.save();
+  ctx.translate(px, py);
+  // flame
+  const fl = (2.6 + Math.sin(Date.now() / 60) * 0.9) * U;
+  ctx.fillStyle = '#ff9d2e';
+  ctx.beginPath();
+  ctx.moveTo(-1.6 * U, 2.4 * U); ctx.lineTo(0, 2.4 * U + fl); ctx.lineTo(1.6 * U, 2.4 * U);
+  ctx.closePath(); ctx.fill();
+  // body
+  ctx.fillStyle = '#e8ecf4';
+  ctx.beginPath();
+  ctx.moveTo(0, -3.4 * U);
+  ctx.quadraticCurveTo(2.6 * U, -0.5 * U, 2.2 * U, 2.4 * U);
+  ctx.lineTo(-2.2 * U, 2.4 * U);
+  ctx.quadraticCurveTo(-2.6 * U, -0.5 * U, 0, -3.4 * U);
+  ctx.fill();
+  // window + fins
+  ctx.fillStyle = '#37b6ff';
+  ctx.beginPath(); ctx.arc(0, -0.6 * U, 1.1 * U, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ff4d6d';
+  ctx.beginPath(); ctx.moveTo(-2.2 * U, 1.2 * U); ctx.lineTo(-3.6 * U, 3.4 * U); ctx.lineTo(-2.2 * U, 3.0 * U); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(2.2 * U, 1.2 * U); ctx.lineTo(3.6 * U, 3.4 * U); ctx.lineTo(2.2 * U, 3.0 * U); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function draw() {
+  // background
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#070722'); g.addColorStop(0.6, '#0d1038'); g.addColorStop(1, '#160a2e');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  for (const s of bgStars) {
+    ctx.globalAlpha = 0.3 + 0.7 * Math.abs(Math.sin(s.tw));
+    ctx.fillStyle = '#cfe6ff';
+    ctx.fillRect(s.x * W, s.y * H, s.s, s.s);
+  }
+  ctx.globalAlpha = 1;
+
+  if (state.mode === 'title') {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd94d';
+    ctx.font = `900 ${6.4 * U}px system-ui, sans-serif`;
+    ctx.fillText('STAR DODGER', W / 2, H * 0.30);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `600 ${2.6 * U}px system-ui, sans-serif`;
+    ctx.fillText('Built by an AI agent', W / 2, H * 0.355);
+    ctx.fillText('from ONE prompt', W / 2, H * 0.385);
+    ctx.fillStyle = '#9fb4d8';
+    ctx.font = `${2.4 * U}px system-ui, sans-serif`;
+    ctx.fillText('Dodge the meteors. Catch the stars.', W / 2, H * 0.46);
+    ctx.fillText('Golden stars are worth 50. 3 lives. 60 seconds.', W / 2, H * 0.49);
+    ctx.fillStyle = '#7ee7ff';
+    ctx.font = `700 ${3 * U}px system-ui, sans-serif`;
+    ctx.fillText(AUTO ? 'AUTO-PLAYING…' : 'TAP OR PRESS ANY KEY TO FLY', W / 2, H * 0.58);
+    ctx.fillStyle = '#5d6b8a';
+    ctx.font = `${2 * U}px system-ui, sans-serif`;
+    ctx.fillText('Move: ← → keys, mouse or touch', W / 2, H * 0.64);
+    drawRocket(W / 2, H * 0.74);
+    return;
+  }
+
+  for (const s of stars) drawStar(s.x, s.y, s.r, s.spin, s.gold ? '#ffd94d' : '#7ee7ff');
+  for (const m of meteors) drawMeteor(m);
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life * 2);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+  }
+  ctx.globalAlpha = 1;
+  drawRocket(player.x * W, player.y * H);
+
+  // HUD
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `800 ${3.4 * U}px system-ui, sans-serif`;
+  ctx.fillText('SCORE ' + state.score, W * 0.05, H * 0.055);
+  ctx.textAlign = 'right';
+  ctx.fillText(Math.ceil(state.timeLeft) + 's', W * 0.95, H * 0.055);
+  ctx.textAlign = 'left';
+  ctx.font = `${3 * U}px system-ui, sans-serif`;
+  ctx.fillStyle = '#ff6b81';
+  ctx.fillText('♥'.repeat(Math.max(0, state.lives)) + '♡'.repeat(Math.max(0, 3 - state.lives)), W * 0.05, H * 0.095);
+  if (state.combo >= 2) {
+    ctx.fillStyle = '#ffd94d';
+    ctx.font = `800 ${2.8 * U}px system-ui, sans-serif`;
+    ctx.fillText('COMBO x' + state.combo, W * 0.05, H * 0.13);
+  }
+  if (AUTO) {
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#7ee7ff';
+    ctx.font = `700 ${2.2 * U}px system-ui, sans-serif`;
+    ctx.fillText('AUTO-PLAY', W * 0.95, H * 0.095);
+  }
+
+  if (state.mode === 'over') {
+    ctx.fillStyle = 'rgba(4, 4, 20, 0.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd94d';
+    ctx.font = `900 ${6 * U}px system-ui, sans-serif`;
+    ctx.fillText(state.lives <= 0 ? 'GAME OVER' : "TIME'S UP!", W / 2, H * 0.38);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `800 ${4 * U}px system-ui, sans-serif`;
+    ctx.fillText('SCORE  ' + state.score, W / 2, H * 0.46);
+    ctx.fillStyle = '#9fb4d8';
+    ctx.font = `${2.6 * U}px system-ui, sans-serif`;
+    ctx.fillText(state.starsCaught + ' stars caught · ' + state.meteorsDodged + ' meteors dodged', W / 2, H * 0.51);
+    ctx.fillText('Best combo x' + state.bestCombo, W / 2, H * 0.545);
+    ctx.fillStyle = '#7ee7ff';
+    ctx.font = `700 ${2.8 * U}px system-ui, sans-serif`;
+    ctx.fillText(AUTO ? '' : 'TAP TO PLAY AGAIN', W / 2, H * 0.62);
+    ctx.fillStyle = '#5d6b8a';
+    ctx.font = `${2 * U}px system-ui, sans-serif`;
+    ctx.fillText('Star Dodger — built from one prompt on make.fun', W / 2, H * 0.70);
+  }
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (state.mode === 'title' || (state.mode === 'over' && !AUTO)) startGame();
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+function pointer(e) {
+  pointerX = (e.touches ? e.touches[0].clientX : e.clientX);
+  if (state.mode === 'title' || (state.mode === 'over' && !AUTO)) startGame();
+}
+canvas.addEventListener('pointerdown', pointer);
+canvas.addEventListener('pointermove', e => { if (e.buttons) pointerX = e.clientX; });
+canvas.addEventListener('touchmove', e => { pointerX = e.touches[0].clientX; e.preventDefault(); }, { passive: false });
+
+if (AUTO) startGame();
+</script>
+</body>
+</html>
